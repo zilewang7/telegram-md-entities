@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderMarkdown } from '../../src/index';
+import { renderMarkdown, splitMessage, toPreviewHtml, validateMessage } from '../../src/index';
 import type { MessageEntity } from '../../src/index';
 
 const entitiesOf = (markdown: string): { text: string; entities: MessageEntity[] } =>
@@ -231,6 +231,121 @@ describe('HTML formatting tags', () => {
             for (const chunk of soup.match(/[一-鿿]+/g) ?? []) {
                 expect(text).toContain(chunk);
             }
+        }
+    });
+
+    it('closes and reopens properly when markdown formatting crosses inline HTML tags', () => {
+        const cases = [
+            {
+                markdown: '*a <b>b* c',
+                entities: [
+                    { type: 'italic', offset: 0, length: 3 },
+                    { type: 'bold', offset: 2, length: 1 },
+                    { type: 'bold', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><em>a <strong>b</strong></em><strong> c</strong></div>',
+            },
+            {
+                markdown: '_a <b>b_ c</b>',
+                entities: [
+                    { type: 'italic', offset: 0, length: 3 },
+                    { type: 'bold', offset: 2, length: 1 },
+                    { type: 'bold', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><em>a <strong>b</strong></em><strong> c</strong></div>',
+            },
+            {
+                markdown: '**a <i>b** c</i>',
+                entities: [
+                    { type: 'bold', offset: 0, length: 3 },
+                    { type: 'italic', offset: 2, length: 1 },
+                    { type: 'italic', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><strong>a <em>b</em></strong><em> c</em></div>',
+            },
+            {
+                markdown: '<b>a _b</b> c_',
+                entities: [
+                    { type: 'bold', offset: 0, length: 3 },
+                    { type: 'italic', offset: 2, length: 1 },
+                    { type: 'italic', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><strong>a <em>b</em></strong><em> c</em></div>',
+            },
+            {
+                markdown: '~~a <b>b~~ c',
+                entities: [
+                    { type: 'strikethrough', offset: 0, length: 3 },
+                    { type: 'bold', offset: 2, length: 1 },
+                    { type: 'bold', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><s>a <strong>b</strong></s><strong> c</strong></div>',
+            },
+            {
+                markdown: '||a <b>b|| c</b>',
+                entities: [
+                    { type: 'spoiler', offset: 0, length: 3 },
+                    { type: 'bold', offset: 2, length: 1 },
+                    { type: 'bold', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><span class="tg-spoiler">a <strong>b</strong></span><strong> c</strong></div>',
+            },
+            {
+                markdown: '__a <i>b__ c</i>',
+                entities: [
+                    { type: 'underline', offset: 0, length: 3 },
+                    { type: 'italic', offset: 2, length: 1 },
+                    { type: 'italic', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><u>a <em>b</em></u><em> c</em></div>',
+            },
+            {
+                markdown: '[a <b>b](https://example.com) c</b>',
+                entities: [
+                    { type: 'text_link', offset: 0, length: 3, url: 'https://example.com' },
+                    { type: 'bold', offset: 2, length: 1 },
+                    { type: 'bold', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><a href="https://example.com" target="_blank">a <strong>b</strong></a><strong> c</strong></div>',
+            },
+            {
+                markdown: '<a href="https://example.com">a *b</a> c*',
+                entities: [
+                    { type: 'text_link', offset: 0, length: 3, url: 'https://example.com' },
+                    { type: 'italic', offset: 2, length: 1 },
+                    { type: 'italic', offset: 3, length: 2 },
+                ],
+                html: '<div class="tg-message"><a href="https://example.com" target="_blank">a <em>b</em></a><em> c</em></div>',
+            },
+        ];
+
+        for (const { markdown, entities, html } of cases) {
+            for (const streaming of [false, true]) {
+                const message = renderMarkdown(markdown, { streaming });
+                expect(message.text, markdown).toBe('a b c');
+                expect(message.entities, markdown).toEqual(entities);
+                expect(validateMessage(message), markdown).toEqual([]);
+                expect(toPreviewHtml(message, { includeStyles: false }), markdown).toBe(html);
+            }
+        }
+
+        // Deeply interleaved markdown + HTML and opaque code crossings
+        const deep = renderMarkdown('<b>a *b <i>c</b> d* e</i>');
+        expect(deep.text).toBe('a b c d e');
+        expect(validateMessage(deep)).toEqual([]);
+
+        const codeCross = renderMarkdown('*a <code>b* c</code>');
+        expect(codeCross.text).toBe('a b c');
+        expect(codeCross.entities).toEqual([
+            { type: 'italic', offset: 0, length: 2 },
+            { type: 'code', offset: 2, length: 3 },
+        ]);
+        expect(validateMessage(codeCross)).toEqual([]);
+
+        // splitMessage keeps chunks valid too
+        const chunks = splitMessage(renderMarkdown('*a <b>b* c d e'), { maxLength: 7 });
+        for (const chunk of chunks) {
+            expect(validateMessage(chunk)).toEqual([]);
         }
     });
 });

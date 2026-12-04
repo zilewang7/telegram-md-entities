@@ -19,7 +19,7 @@ export interface HtmlTagFrame {
     name: string;
     /** null when the pair emits no entity (invalid href, code inside pre) */
     handle: EntityHandle | null;
-    /** Kept for reopening after a close-and-reopen nesting recovery */
+    /** Entity spec, used to detect enclosing <pre> for nested <code> */
     spec: EntitySpec | null;
     /** Emitter cursor at open time (detects "no content emitted yet") */
     cursorAtOpen: number;
@@ -218,21 +218,10 @@ const closeFrame = (
         if (!KNOWN_CLOSE_NAMES.has(name)) emitter.pushText(raw);
         return;
     }
-    // Mismatched nesting recovery: close everything above the match
-    // (innermost first), close the match, then reopen the rest so entity
-    // ranges stay properly nested
-    const reopened = stack.splice(index + 1);
-    for (let above = reopened.length - 1; above >= 0; above -= 1) {
-        const frame = reopened[above];
-        if (frame?.handle) emitter.closeEntity(frame.handle);
-    }
-    const target = stack.pop();
+    // Emitter handles close-and-reopen across both HTML and markdown entities,
+    // keeping every handle above the closed frame valid and properly nested
+    const [target] = stack.splice(index, 1);
     if (target?.handle) emitter.closeEntity(target.handle);
-    for (const frame of reopened) {
-        frame.handle = frame.spec ? emitter.openEntity(frame.spec) : null;
-        frame.cursorAtOpen = emitter.cursor();
-        stack.push(frame);
-    }
 };
 
 /**

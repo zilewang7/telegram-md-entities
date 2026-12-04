@@ -39,6 +39,7 @@ export interface Emitter {
 }
 
 interface OpenEntity {
+    id: number;
     spec: EntitySpec;
     start: number;
 }
@@ -47,7 +48,7 @@ export const createEmitter = (): Emitter => {
     let text = '';
     let pendingGap = '';
     let nextId = 0;
-    const openEntities = new Map<number, OpenEntity>();
+    const openStack: OpenEntity[] = [];
     const entities: MessageEntity[] = [];
 
     const flushGap = (): void => {
@@ -55,6 +56,20 @@ export const createEmitter = (): Emitter => {
             text += pendingGap;
             pendingGap = '';
         }
+    };
+
+    const emitEntity = (openEntity: OpenEntity): void => {
+        const length = text.length - openEntity.start;
+        if (length <= 0) return;
+
+        const { type, url, language } = openEntity.spec;
+        entities.push({
+            type,
+            offset: openEntity.start,
+            length,
+            ...(url !== undefined ? { url } : {}),
+            ...(language !== undefined ? { language } : {}),
+        });
     };
 
     return {
@@ -78,26 +93,32 @@ export const createEmitter = (): Emitter => {
             // position content WILL land at once the gap flushes instead.
             const id = nextId;
             nextId += 1;
-            openEntities.set(id, { spec, start: text.length + pendingGap.length });
+            openStack.push({ id, spec, start: text.length + pendingGap.length });
             return { id };
         },
 
         closeEntity: (handle: EntityHandle): void => {
-            const openEntity = openEntities.get(handle.id);
-            if (!openEntity) return;
-            openEntities.delete(handle.id);
+            const index = openStack.findIndex((entity) => entity.id === handle.id);
+            if (index === -1) return;
 
-            const length = text.length - openEntity.start;
-            if (length <= 0) return;
+            // Keep emitted entities strictly nested: if newer entities are still
+            // open above this one (e.g. markdown emphasis crossing an inline HTML
+            // tag), close them innermost-first, close the target, then reopen
+            // the interrupted entities at the current cursor with their handles
+            // intact so their owners can close them normally later.
+            for (let above = openStack.length - 1; above > index; above -= 1) {
+                const entry = openStack[above];
+                if (entry) emitEntity(entry);
+            }
 
-            const { type, url, language } = openEntity.spec;
-            entities.push({
-                type,
-                offset: openEntity.start,
-                length,
-                ...(url !== undefined ? { url } : {}),
-                ...(language !== undefined ? { language } : {}),
-            });
+            const [target] = openStack.splice(index, 1);
+            if (target) emitEntity(target);
+
+            const reopenStart = text.length + pendingGap.length;
+            for (let above = index; above < openStack.length; above += 1) {
+                const entry = openStack[above];
+                if (entry) entry.start = reopenStart;
+            }
         },
 
         cursor: (): number => text.length,
